@@ -1,0 +1,76 @@
+name: PR Policy Gate
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  security-events: write
+
+jobs:
+  policy-and-sast:
+    runs-on: ubuntu-latest
+    env:
+      TF_IN_AUTOMATION: "true"
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      DIAG_DIR: ${{ runner.temp }}/policy-diagnostics
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+
+      - name: Install Conftest
+        run: |
+          CONFTEST_VERSION="0.56.0"
+          curl -sSL "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /usr/local/bin conftest
+          conftest --version
+
+      - name: Configure AWS Credentials via OIDC
+        if: github.event.pull_request.head.repo.full_name == github.repository || github.event_name == 'workflow_dispatch'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify Terraform Policy Fixtures
+        run: |
+          mkdir -p "${DIAG_DIR}"
+          chmod +x scripts/verify-fixtures.sh
+          set +e
+          KEEP_TMP=true ./scripts/verify-fixtures.sh > "${DIAG_DIR}/verify-fixtures.log" 2>&1
+          RC=$?
+          set -e
+          cat "${DIAG_DIR}/verify-fixtures.log"
+          exit "${RC}"
+
+      - name: Run Checkov Static Scan (SARIF)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: fixtures/good-s3
+          output_format: sarif
+          output_file_path: checkov.sarif
+          soft_fail: true
+
+      - name: Upload Checkov SARIF to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: checkov.sarif
+
+      - name: Upload Diagnostics on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: policy-gate-diagnostics
+          path: |
+            ${{ env.DIAG_DIR }}/verify-fixtures.log
+          if-no-files-found: ignore

@@ -16,7 +16,6 @@ jobs:
     env:
       TF_IN_AUTOMATION: "true"
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-      DIAG_DIR: ${{ runner.temp }}/policy-diagnostics
 
     steps:
       - name: Checkout repository
@@ -42,6 +41,8 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Verify Terraform Policy Fixtures
+        env:
+          DIAG_DIR: /tmp/policy-diagnostics
         run: |
           mkdir -p "${DIAG_DIR}"
           chmod +x scripts/verify-fixtures.sh
@@ -71,6 +72,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: policy-gate-diagnostics
-          path: |
-            ${{ env.DIAG_DIR }}/verify-fixtures.log
+          path: /tmp/policy-diagnostics/verify-fixtures.log
           if-no-files-found: ignore
